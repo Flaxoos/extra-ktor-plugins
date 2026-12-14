@@ -16,6 +16,9 @@ this pattern, providing you with an easy way to incorporate this mechanism into 
 
 - **Support for Named Circuit Breakers**: Allows for specific configurations for different endpoints or services.
 
+- **On-demand Circuit Breakers**: one shared configuration from which a circuit breaker is created the first time a
+  request names it, such as one per host, when the names aren't known as the client is built.
+
 - **Tight Integration with Ktor Client**: Uses familiar Ktor constructs.
 
 - **Backed by Arrow**: each circuit breaker is an [Arrow `CircuitBreaker`](https://arrow-kt.io/learn/resilience/circuitbreaker/).
@@ -77,6 +80,39 @@ client.get("https://unreliable-service.com") {
    withCircuitBreaker(name = "strict".toCircuitBreakerName())
 }
 ```
+
+### On-demand circuit breakers:
+
+When the circuit breakers a client needs are known only as requests arrive, such as one per host it calls, set an
+on-demand configuration. A request naming a circuit breaker that isn't registered gets one created from it, under that
+name, the first time the name is used; later requests naming it share that circuit breaker.
+
+```kotlin
+val client = HttpClient {
+   install(CircuitBreaking) {
+      onDemand {
+         failureThreshold = 5
+         resetInterval = 30.seconds
+      }
+   }
+}
+
+client.post(callbackUrl) {
+   withCircuitBreaker(name = Url(callbackUrl).host.toCircuitBreakerName())
+}
+```
+
+A circuit breaker registered with `register` or `global` keeps its own configuration. Without an on-demand
+configuration, a request naming a circuit breaker that isn't registered fails with an `IllegalStateException` and is
+not sent.
+
+A request that names no circuit breaker (`withCircuitBreaker()` or `requestWithCircuitBreaker` without a `name`) uses
+the global one. When the client sets no `global` but sets `onDemand`, one shared circuit breaker is created on demand
+for all such requests; when it sets neither, they fail with an `IllegalStateException` and are not sent. Like the
+global one, that circuit breaker is named `KTOR_GLOBAL_CIRCUIT_BREAKER` in `onStateChange` and `CircuitBreakerException`.
+
+Each name gets a circuit breaker that stays for the client's lifetime, so name them after a bounded set, such as hosts,
+never after something unique to each request.
 
 ### Configuration Options:
 

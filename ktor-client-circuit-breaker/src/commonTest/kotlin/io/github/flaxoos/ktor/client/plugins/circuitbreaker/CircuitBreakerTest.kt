@@ -22,6 +22,7 @@ import io.ktor.client.request.HttpResponseData
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.HttpStatusCode.Companion.InternalServerError
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -376,6 +377,18 @@ class CircuitBreakerTest : FunSpec() {
 
                 requests.awaitAll().count { it != null } shouldBe CONCURRENCY_COUNT
                 delayedRequests.awaitAll().count { it == null } shouldBe 1
+            }
+
+            test("concurrent first requests naming a new circuit breaker share the one created on demand") {
+                initClient(useTestCoroutineScheduler = false)
+                val newName = "new.example.com".toCircuitBreakerName()
+
+                givenErrorResponse()
+                List(OnDemand.failureThreshold + 1) {
+                    async(Dispatchers.Default) { getWithCircuitBreaker(newName) }
+                }.awaitAll()
+
+                shouldThrow<CircuitBreakerException> { getWithCircuitBreaker(newName) }.name shouldBe newName
             }
         }
     }

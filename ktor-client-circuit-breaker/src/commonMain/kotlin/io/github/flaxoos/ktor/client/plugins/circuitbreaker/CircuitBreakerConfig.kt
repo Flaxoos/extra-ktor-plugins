@@ -24,6 +24,7 @@ annotation class CircuitBreakerDsl
 class CircuitBreakerConfig {
     internal val circuitBreakers: ConcurrentMap<CircuitBreakerName, CircuitBreaker> = ConcurrentMap()
     internal var global: CircuitBreaker? = null
+    internal var onDemand: CircuitBreakerBuilder? = null
 
     class CircuitBreakerBuilder {
         /** How many failures in a row are tolerated before the next one opens the circuit. */

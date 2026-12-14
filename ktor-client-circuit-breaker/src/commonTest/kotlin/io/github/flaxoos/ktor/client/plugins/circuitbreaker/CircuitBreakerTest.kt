@@ -8,9 +8,11 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.core.test.TestScope
 import io.kotest.core.test.testCoroutineScheduler
 import io.kotest.datatest.withData
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.respondError
@@ -20,6 +22,7 @@ import io.ktor.client.request.HttpResponseData
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.HttpStatusCode.Companion.InternalServerError
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -56,6 +59,14 @@ class CircuitBreakerTest : FunSpec() {
         backoffFactor = 2.0,
     )
 
+    data object OnDemand : CircuitBreakerTestCase(
+        name = "api.example.com".toCircuitBreakerName(),
+        failureThreshold = 4,
+        resetInterval = 3.seconds,
+        backoffFactor = 1.5,
+    )
+
+    private var mockEngine by Delegates.notNull<MockEngine>()
     private var client by Delegates.notNull<HttpClient>()
     private var mockResponse: MockRequestHandleScope.() -> HttpResponseData = { respondOk() }
     private var responseGate: CompletableDeferred<Unit>? = null
@@ -64,7 +75,7 @@ class CircuitBreakerTest : FunSpec() {
     init {
         context("Circuit Breaker Tests").config(coroutineTestScope = true) {
             context("should let actions through when open") {
-                withData(Global, Specific) { case ->
+                withData(Global, Specific, OnDemand) { case ->
                     initClient()
 
                     givenOkResponse()
@@ -76,7 +87,7 @@ class CircuitBreakerTest : FunSpec() {
             }
 
             context("should switch to open after failure threshold") {
-                withData(Global, Specific) { case ->
+                withData(Global, Specific, OnDemand) { case ->
                     initClient()
 
                     givenErrorResponse()
@@ -92,7 +103,7 @@ class CircuitBreakerTest : FunSpec() {
             }
 
             context("should switch to open after failure threshold of requests that throw") {
-                withData(Global, Specific) { case ->
+                withData(Global, Specific, OnDemand) { case ->
                     initClient()
 
                     givenTimeout()
@@ -110,7 +121,7 @@ class CircuitBreakerTest : FunSpec() {
             }
 
             context("should count only failures in a row, starting again after a success") {
-                withData(Global, Specific) { case ->
+                withData(Global, Specific, OnDemand) { case ->
                     initClient()
 
                     givenErrorResponse()
@@ -125,7 +136,7 @@ class CircuitBreakerTest : FunSpec() {
             }
 
             context("should let a request sent before the circuit opened receive its response") {
-                withData(Global, Specific) { case ->
+                withData(Global, Specific, OnDemand) { case ->
                     initClient()
 
                     givenErrorResponse()
@@ -145,7 +156,7 @@ class CircuitBreakerTest : FunSpec() {
             }
 
             context("should state how long until it lets a test call through") {
-                withData(Global, Specific) { case ->
+                withData(Global, Specific, OnDemand) { case ->
                     initClient()
 
                     givenErrorResponse()
@@ -162,7 +173,7 @@ class CircuitBreakerTest : FunSpec() {
             context(
                 "should let one test call through after reset interval elapsed and switch to open again when it fails",
             ) {
-                withData(Global, Specific) { case ->
+                withData(Global, Specific, OnDemand) { case ->
                     initClient()
 
                     givenErrorResponse()
@@ -186,7 +197,7 @@ class CircuitBreakerTest : FunSpec() {
             }
 
             context("should reject the other calls while the test call is out") {
-                withData(Global, Specific) { case ->
+                withData(Global, Specific, OnDemand) { case ->
                     initClient()
 
                     givenErrorResponse()
@@ -207,7 +218,7 @@ class CircuitBreakerTest : FunSpec() {
             }
 
             context("should wait reset interval times backoff factor after a failed test call") {
-                withData(Global, Specific) { case ->
+                withData(Global, Specific, OnDemand) { case ->
                     initClient()
 
                     givenErrorResponse()
@@ -227,7 +238,7 @@ class CircuitBreakerTest : FunSpec() {
                 "should switch to closed after failure threshold exceeded and resetInterval period passed and action " +
                     "works again",
             ) {
-                withData(Global, Specific) { case ->
+                withData(Global, Specific, OnDemand) { case ->
 
                     initClient()
 
@@ -254,7 +265,7 @@ class CircuitBreakerTest : FunSpec() {
             }
 
             context("should report each change of its state") {
-                withData(Global, Specific) { case ->
+                withData(Global, Specific, OnDemand) { case ->
                     initClient()
 
                     givenErrorResponse()
@@ -271,9 +282,70 @@ class CircuitBreakerTest : FunSpec() {
                         )
                 }
             }
+
+            context("on-demand circuit breakers") {
+                test("each name gets its own circuit breaker, so one name's open circuit doesn't reject another's") {
+                    initClient()
+                    val otherName = "other.example.com".toCircuitBreakerName()
+
+                    givenErrorResponse()
+                    repeat(OnDemand.failureThreshold + 1) { getWithCircuitBreaker(OnDemand.name) }
+
+                    shouldThrow<CircuitBreakerException> { getWithCircuitBreaker(OnDemand.name) }.name shouldBe
+                        OnDemand.name
+                    getWithCircuitBreaker(otherName) shouldBe InternalServerError
+                }
+
+                test("a client that sets only an on-demand circuit breaker protects a request naming one") {
+                    initClient(withGlobal = false, withRegistered = false)
+
+                    givenErrorResponse()
+                    repeat(OnDemand.failureThreshold + 1) { getWithCircuitBreaker(OnDemand.name) }
+
+                    shouldThrow<CircuitBreakerException> { getWithCircuitBreaker(OnDemand.name) }.name shouldBe
+                        OnDemand.name
+                }
+
+                test(
+                    "a request naming an unregistered circuit breaker fails unsent " +
+                        "when the client sets no on-demand one",
+                ) {
+                    initClient(withOnDemand = false)
+
+                    givenOkResponse()
+
+                    shouldThrow<IllegalStateException> { getWithCircuitBreaker(OnDemand.name) }.message shouldBe
+                        "No circuit breaker named 'api.example.com' is registered, and the client sets no on-demand one"
+                    mockEngine.requestHistory.shouldBeEmpty()
+                }
+
+                test("a request naming no circuit breaker gets an on-demand one when the client sets no global one") {
+                    initClient(withGlobal = false)
+
+                    givenErrorResponse()
+                    repeat(OnDemand.failureThreshold + 1) { getWithoutNamingCircuitBreaker() }
+
+                    shouldThrow<CircuitBreakerException> { getWithoutNamingCircuitBreaker() }.name shouldBe
+                        "KTOR_GLOBAL_CIRCUIT_BREAKER".toCircuitBreakerName()
+                    stateChanges shouldBe
+                        listOf("KTOR_GLOBAL_CIRCUIT_BREAKER".toCircuitBreakerName() to CircuitBreakerState.OPEN)
+                }
+
+                test(
+                    "a request naming no circuit breaker fails unsent when the client sets no global or on-demand one",
+                ) {
+                    initClient(withGlobal = false, withOnDemand = false)
+
+                    givenOkResponse()
+
+                    shouldThrow<IllegalStateException> { getWithoutNamingCircuitBreaker() }.message shouldBe
+                        "The request names no circuit breaker, and the client sets no global or on-demand one"
+                    mockEngine.requestHistory.shouldBeEmpty()
+                }
+            }
         }
         context("concurrent requests and state transition").config(coroutineTestScope = false) {
-            withData(Global, Specific) { case ->
+            withData(Global, Specific, OnDemand) { case ->
 
                 initClient(useTestCoroutineScheduler = false)
 
@@ -306,43 +378,78 @@ class CircuitBreakerTest : FunSpec() {
                 requests.awaitAll().count { it != null } shouldBe CONCURRENCY_COUNT
                 delayedRequests.awaitAll().count { it == null } shouldBe 1
             }
+
+            test("concurrent first requests naming a new circuit breaker share the one created on demand") {
+                initClient(useTestCoroutineScheduler = false)
+                val newName = "new.example.com".toCircuitBreakerName()
+
+                givenErrorResponse()
+                List(OnDemand.failureThreshold + 1) {
+                    async(Dispatchers.Default) { getWithCircuitBreaker(newName) }
+                }.awaitAll()
+
+                shouldThrow<CircuitBreakerException> { getWithCircuitBreaker(newName) }.name shouldBe newName
+            }
         }
     }
 
-    private fun TestScope.initClient(useTestCoroutineScheduler: Boolean = true) {
+    private fun TestScope.initClient(
+        useTestCoroutineScheduler: Boolean = true,
+        withGlobal: Boolean = true,
+        withRegistered: Boolean = true,
+        withOnDemand: Boolean = true,
+    ) {
         responseGate = null
         stateChanges.clear()
-        val mockEngine =
-            MockEngine.create {
-                if (useTestCoroutineScheduler) {
-                    dispatcher = StandardTestDispatcher(testCoroutineScheduler)
-                }
-                requestHandlers.add { _ ->
-                    responseGate?.await()
-                    mockResponse()
-                }
-            }
+        mockEngine =
+            MockEngine(
+                MockEngineConfig().apply {
+                    if (useTestCoroutineScheduler) {
+                        dispatcher = StandardTestDispatcher(testCoroutineScheduler)
+                    }
+                    requestHandlers.add { _ ->
+                        responseGate?.await()
+                        mockResponse()
+                    }
+                },
+            )
         client =
             HttpClient(mockEngine) {
                 install(CircuitBreaking) {
-                    global {
-                        failureThreshold = Global.failureThreshold
-                        resetInterval = Global.resetInterval
-                        backoffFactor = Global.backoffFactor
-                        if (useTestCoroutineScheduler) timeSource = testCoroutineScheduler.timeSource
-                        onStateChange = { name, state -> stateChanges += name to state }
-                        failureTrigger = {
-                            status.value >= 400
+                    if (withGlobal) {
+                        global {
+                            failureThreshold = Global.failureThreshold
+                            resetInterval = Global.resetInterval
+                            backoffFactor = Global.backoffFactor
+                            if (useTestCoroutineScheduler) timeSource = testCoroutineScheduler.timeSource
+                            onStateChange = { name, state -> stateChanges += name to state }
+                            failureTrigger = {
+                                status.value >= 400
+                            }
                         }
                     }
-                    register(TestCircuitBreakerName) {
-                        failureThreshold = Specific.failureThreshold
-                        resetInterval = Specific.resetInterval
-                        backoffFactor = Specific.backoffFactor
-                        if (useTestCoroutineScheduler) timeSource = testCoroutineScheduler.timeSource
-                        onStateChange = { name, state -> stateChanges += name to state }
-                        failureTrigger = {
-                            status.value >= 400
+                    if (withRegistered) {
+                        register(TestCircuitBreakerName) {
+                            failureThreshold = Specific.failureThreshold
+                            resetInterval = Specific.resetInterval
+                            backoffFactor = Specific.backoffFactor
+                            if (useTestCoroutineScheduler) timeSource = testCoroutineScheduler.timeSource
+                            onStateChange = { name, state -> stateChanges += name to state }
+                            failureTrigger = {
+                                status.value >= 400
+                            }
+                        }
+                    }
+                    if (withOnDemand) {
+                        onDemand {
+                            failureThreshold = OnDemand.failureThreshold
+                            resetInterval = OnDemand.resetInterval
+                            backoffFactor = OnDemand.backoffFactor
+                            if (useTestCoroutineScheduler) timeSource = testCoroutineScheduler.timeSource
+                            onStateChange = { name, state -> stateChanges += name to state }
+                            failureTrigger = {
+                                status.value >= 400
+                            }
                         }
                     }
                 }
@@ -373,4 +480,6 @@ class CircuitBreakerTest : FunSpec() {
         client
             .requestWithCircuitBreaker(name = name) {
             }.status
+
+    private suspend fun getWithoutNamingCircuitBreaker() = client.requestWithCircuitBreaker {}.status
 }

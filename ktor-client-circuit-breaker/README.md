@@ -81,6 +81,10 @@ client.get("https://unreliable-service.com") {
 }
 ```
 
+Circuit breaker names are compared exactly, so derive a name the same way every time it is used. A name taken from a
+host, for example, should be lowercased: Ktor's `Url` keeps a host's case, so `Api.Example.com` and `api.example.com`
+would otherwise name two circuit breakers, each counting only its own share of the failures.
+
 ### On-demand circuit breakers:
 
 When the circuit breakers a client needs are known only as requests arrive, such as one per host it calls, set an
@@ -112,8 +116,7 @@ for all such requests; when it sets neither, they fail with an `IllegalStateExce
 global one, that circuit breaker is named `KTOR_GLOBAL_CIRCUIT_BREAKER` in `onStateChange` and `CircuitBreakerException`.
 
 Each name gets a circuit breaker that stays for the client's lifetime, so name them after a bounded set, such as hosts,
-never after something unique to each request. Names are compared exactly, so normalise them first: `Api.Example.com`
-and `api.example.com` would otherwise get two circuit breakers, each counting only its own share of the failures.
+never after something unique to each request.
 
 ### Configuration Options:
 
